@@ -1,0 +1,13 @@
+# State for modules/release_progress.py (copy to $HERMES_HOME/cockpit/data/release/state.yaml).
+# Agents update it with:  release_progress.py set --state release/state.yaml --component Frontend --step Test
+title: Release v2.4.0 / v1.9.0
+steps: [Scope, Merged, RC auf STAGING, Test, Freigabe, PROD]
+components:
+  - name: Backend
+    version: v2.4.0
+    current: Test
+    notes:
+      Test: 0/12 dokumentiert
+  - name: Frontend
+    version: v1.9.0
+    current: RC auf STAGING

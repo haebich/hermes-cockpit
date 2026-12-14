@@ -1,0 +1,6 @@
+{
+  "items": [
+    {"label": "open invoices", "value": 3, "status": "warn", "hint": "oldest 21 days"},
+    {"label": "mails to triage", "value": 12}
+  ]
+}

@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""cockpit — let agents put questions, topics and todos into the Hermes Cockpit inbox.
+
+Storage: $COCKPIT_HOME, else the path in $HERMES_HOME/cockpit-home, else $HERMES_HOME/cockpit.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+from cockpit_core.config import load_config  # noqa: E402
+from cockpit_core.store import Store, StoreError, todo_state  # noqa: E402
+from cockpit_core.util import cockpit_home, hermes_home  # noqa: E402
+
+
+def _agent_name() -> str:
+    for key in ("HERMES_SESSION_PROFILE", "HERMES_PROFILE"):
+        if os.environ.get(key, "").strip():
+            return os.environ[key].strip()
+    home = hermes_home()
+    return home.name if home.parent.name == "profiles" else "default"
+
+
+def _auto_source(args: argparse.Namespace) -> dict:
+    kind = args.source
+    if kind == "auto":
+        if args.task_id or os.environ.get("HERMES_KANBAN_TASK"):
+            kind = "kanban"
+        elif args.session_id or os.environ.get("HERMES_SESSION_ID"):
+            kind = "chat"
+        else:
+            kind = "none"
+    source = {"type": kind, "agent": args.agent or _agent_name()}
+    if kind == "chat":
+        source["session_id"] = args.session_id or os.environ.get("HERMES_SESSION_ID", "")
+        source["profile"] = args.profile or os.environ.get("HERMES_SESSION_PROFILE", "") or _agent_name()
+    elif kind == "kanban":
+        source["task_id"] = args.task_id or os.environ.get("HERMES_KANBAN_TASK", "")
+        source["board"] = args.board or os.environ.get("HERMES_KANBAN_BOARD", "")
+    return source
+
+
+def _parse_option(raw: str) -> dict:
+    recommended = raw.startswith("*")
+    label, _, consequence = raw.lstrip("*").partition("::")
+    return {"label": label.strip(), "consequence": consequence.strip(), "recommended": recommended}
+
+
+def _read_text(value: str) -> str:
+    return sys.stdin.read() if value == "-" else Path(value).read_text(encoding="utf-8")
+
+
+def _when(ts) -> str:
+    return datetime.fromtimestamp(float(ts)).strftime("%d.%m. %H:%M") if ts else "-"
+
+
+def _print(data, as_json: bool, human) -> None:
+    if as_json:
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+    else:
+        human(data)
+
+
+def cmd_ask(store: Store, args: argparse.Namespace) -> int:
+    payload: dict = {}
+    if args.from_json:
+        payload = json.loads(_read_text(args.from_json))
+        if not isinstance(payload, dict):
+            raise StoreError("--from-json needs a JSON object")
+    context = payload.get("context_md", "")
+    if args.context_file:
+        context = _read_text(args.context_file)
+    elif args.context is not None:
+        context = args.context
+    options = payload.get("options") or [_parse_option(o) for o in args.option or []]
+    if args.recommend:
+        for index, option in enumerate(options):
+            if isinstance(option, dict):
+                option["recommended"] = args.recommend in (str(index + 1), chr(ord("A") + index))
+    source = payload.get("source") or _auto_source(args)
+    source.setdefault("agent", args.agent or _agent_name())
+    prefix = load_config(store.home)["inbox"]["id_prefix"]
+    question = store.ask(
+        title=args.title or payload.get("title", ""), topic=args.topic or payload.get("topic", ""),
+        context_md=context, options=options, source=source,
+        links=payload.get("links") or args.link or [], prefix=prefix,
+    )
+    _print(question, args.json, lambda q: print(f"{q['id']}  {q['title']}"))
+    return 0
+
+
+def cmd_answer(store: Store, args: argparse.Namespace) -> int:
+    question = store.answer(args.id, text=args.text or "", option=args.option, by=args.by or _agent_name(),
+                            allow_reanswer=args.force)
+    store.set_delivery(args.id, status="external", channel=None, detail="answered outside the cockpit")
+    _print(question, args.json, lambda q: print(f"{q['id']} answered"))
+    return 0
+
+
+def cmd_withdraw(store: Store, args: argparse.Namespace) -> int:
+    question = store.withdraw(args.id, args.reason or "")
+    _print(question, args.json, lambda q: print(f"{q['id']} withdrawn"))
+    return 0
+
+
+def _question_line(q: dict) -> str:
+    answer = q.get("answer") or {}
+    tail = ""
+    if answer:
+        chosen = f"{answer.get('option')} " if answer.get("option") else ""
+        tail = f"  -> {chosen}{answer.get('text') or answer.get('option_label') or ''}".rstrip()
+    topic = f"[{q['topic']}] " if q.get("topic") else ""
+    agent = (q.get("source") or {}).get("agent") or "?"
+    return f"{q['id']:<6} {q['status']:<9} {_when(q.get('asked_at'))}  {topic}{q['title']}  ({agent}){tail}"
+
+
+def cmd_list(store: Store, args: argparse.Namespace) -> int:
+    items = store.list_questions(args.status, args.topic)
+    if args.agent:
+        items = [q for q in items if (q.get("source") or {}).get("agent") == args.agent]
+    _print(items, args.json, lambda rows: print("\n".join(_question_line(q) for q in rows) or "(none)"))
+    return 0
+
+
+def cmd_show(store: Store, args: argparse.Namespace) -> int:
+    question = store.get(args.id)
+    if question is None:
+        print(f"unknown question {args.id}", file=sys.stderr)
+        return 1
+
+    def human(q: dict) -> None:
+        print(_question_line(q))
+        if q.get("context_md"):
+            print("\n" + q["context_md"])
+        for option in q.get("options") or []:
+            mark = " (recommended)" if option.get("recommended") else ""
+            print(f"  {option['key']}: {option['label']}{mark}" + (f" — {option['consequence']}"
+                                                                    if option.get("consequence") else ""))
+        if q.get("answer"):
+            print("\nanswer:", json.dumps(q["answer"], ensure_ascii=False))
+
+    _print(question, args.json, human)
+    return 0
+
+
+def cmd_topic(store: Store, args: argparse.Namespace) -> int:
+    if args.topic_cmd == "set":
+        topic = store.set_topic(args.id, title=args.title, status=args.status, next_step=args.next,
+                                links=args.link, order=args.order)
+        _print(topic, args.json, lambda t: print(f"topic {t['id']}: {t['title']} [{t['status']}]"))
+    elif args.topic_cmd == "rm":
+        removed = store.remove_topic(args.id)
+        print("removed" if removed else "not found")
+        return 0 if removed else 1
+    else:
+        topics = store.list_topics()
+        _print(topics, args.json, lambda rows: print("\n".join(
+            f"{t['id']:<20} {t['status']:<5} {t['title']}  {t.get('next') or ''}" for t in rows) or "(none)"))
+    return 0
+
+
+def cmd_todo(store: Store, args: argparse.Namespace) -> int:
+    if args.todo_cmd == "add":
+        item = store.add_todo(args.text, topic=args.topic or "", note=args.note or "", by=_agent_name())
+        _print(item, args.json, lambda t: print(f"{t['id']}  {t['text']}"))
+    elif args.todo_cmd in ("done", "reopen", "ignore"):
+        state = {"done": "done", "reopen": "open", "ignore": "ignored"}[args.todo_cmd]
+        item = store.set_todo_state(args.id, state)
+        _print(item, args.json, lambda t: print(f"{t['id']} {t['state']}"))
+    else:
+        items = store.list_todos(include_done=args.all, include_ignored=args.all)
+        marks = {"open": " ", "done": "x", "ignored": "-"}
+        _print(items, args.json, lambda rows: print("\n".join(
+            f"{t['id']:<6} {marks[todo_state(t)]} {t['text']}  {t.get('note') or ''}" for t in rows)
+            or "(none)"))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="cockpit", description=__doc__.splitlines()[0])
+    parser.add_argument("--home", help="cockpit home (default: $COCKPIT_HOME or $HERMES_HOME/cockpit)")
+    parser.add_argument("--json", action="store_true", help="print JSON")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    ask = sub.add_parser("ask", help="put a question into the inbox")
+    ask.add_argument("--title", help="short question, one line")
+    ask.add_argument("--topic", default="", help="topic id (see `cockpit topic list`)")
+    ask.add_argument("--context", help="background in Markdown")
+    ask.add_argument("--context-file", help="Markdown file with the background, '-' for stdin")
+    ask.add_argument("--option", action="append",
+                     help="answer option 'Label::Consequence'; prefix '*' marks the recommendation")
+    ask.add_argument("--recommend", help="recommended option by number (1) or key (A)")
+    ask.add_argument("--link", action="append", help="'Label=https://…'")
+    ask.add_argument("--source", choices=("auto", "chat", "kanban", "none"), default="auto")
+    ask.add_argument("--session-id")
+    ask.add_argument("--profile")
+    ask.add_argument("--task-id")
+    ask.add_argument("--board")
+    ask.add_argument("--agent")
+    ask.add_argument("--from-json", help="full question as JSON object (file or '-')")
+
+    answer = sub.add_parser("answer", help="record an answer given outside the cockpit")
+    answer.add_argument("id")
+    answer.add_argument("text", nargs="?", default="")
+    answer.add_argument("--option")
+    answer.add_argument("--by")
+    answer.add_argument("--force", action="store_true", help="overwrite an existing answer")
+
+    withdraw = sub.add_parser("withdraw", help="withdraw an obsolete question")
+    withdraw.add_argument("id")
+    withdraw.add_argument("--reason")
+
+    lst = sub.add_parser("list", help="list questions")
+    lst.add_argument("--status", default="open", choices=("open", "answered", "withdrawn", "all"))
+    lst.add_argument("--topic")
+    lst.add_argument("--agent")
+
+    show = sub.add_parser("show", help="show one question")
+    show.add_argument("id")
+
+    topic = sub.add_parser("topic", help="maintain topics")
+    tsub = topic.add_subparsers(dest="topic_cmd", required=True)
+    tset = tsub.add_parser("set")
+    tset.add_argument("id")
+    tset.add_argument("--title")
+    tset.add_argument("--status", choices=("ok", "warn", "bad", "info", "idle"))
+    tset.add_argument("--next", help="current state / next step, one line")
+    tset.add_argument("--link", action="append", help="'Label=https://…' (replaces all links)")
+    tset.add_argument("--order", type=int)
+    trm = tsub.add_parser("rm")
+    trm.add_argument("id")
+    tsub.add_parser("list")
+
+    todo = sub.add_parser("todo", help="things only the human can do")
+    dsub = todo.add_subparsers(dest="todo_cmd", required=True)
+    dadd = dsub.add_parser("add")
+    dadd.add_argument("text")
+    dadd.add_argument("--topic")
+    dadd.add_argument("--note", help="short hint, e.g. 'after the release test'")
+    for name, text in (("done", "mark as done"), ("reopen", "back to open"),
+                       ("ignore", "will not be done; hidden from the cockpit")):
+        dsub.add_parser(name, help=text).add_argument("id")
+    dlist = dsub.add_parser("list")
+    dlist.add_argument("--all", action="store_true")
+
+    sub.add_parser("where", help="print the cockpit home")
+    return parser
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    home = cockpit_home(args.home)
+    if args.cmd == "where":
+        print(home)
+        return 0
+    store = Store(home)
+    handlers = {"ask": cmd_ask, "answer": cmd_answer, "withdraw": cmd_withdraw, "list": cmd_list,
+                "show": cmd_show, "topic": cmd_topic, "todo": cmd_todo}
+    try:
+        return handlers[args.cmd](store, args)
+    except (StoreError, KeyError) as exc:
+        print(f"cockpit: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,6 @@
+{
+  "items": [
+    {"title": "Website relaunch", "text": "Design review on Friday", "status": "ok", "meta": "ClickUp"},
+    {"title": "Hosting migration", "text": "Waiting for DNS access", "status": "warn", "href": "https://example.com/ticket/1"}
+  ]
+}

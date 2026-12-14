@@ -1,0 +1,28 @@
+# Minimal cockpit for any Hermes instance: core modules plus two file-based data modules.
+instance: My Hermes
+language: en
+refresh: 5m
+
+delivery:
+  chat: rpc
+  kanban: cli
+
+modules:
+  - core: inbox
+  - core: topics
+  - core: todo
+  - core: agents          # remove if the instance has no Kanban board
+    board: default
+  - core: score
+
+  - id: invoices
+    title: Open invoices
+    view: kpi
+    source:
+      file: kpi.json        # $HERMES_HOME/cockpit/data/kpi.json, written by any agent or cron job
+
+  - id: projects
+    title: Projects
+    view: list
+    source:
+      file: projects.json

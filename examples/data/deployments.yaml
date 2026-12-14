@@ -1,0 +1,26 @@
+# Input for modules/github_deployed_versions.py (copy to $HERMES_HOME/cockpit/data/deployments.yaml).
+# Repo names, paths and keys below are PLACEHOLDERS - replace them with the real GitOps layout.
+title: Deployte Versionen
+token_env: GITHUB_TOKEN_GITOPS_READONLY   # name of the env var holding a read-only token
+# token_file: ~/.env                       # fallback: read token_env from a dotenv file (dashboard process has no profile env)
+# local_root: /path/to/checkouts          # read <local_root>/<repo>/<path> instead of the GitHub API
+columns: [DEV, STAGING, PROD]
+compare_to: PROD                          # highlight versions that differ from PROD
+
+apps:
+  - name: Backend
+    repo: example-org/gitops
+    ref: main
+    key: image.tag
+    envs:
+      DEV: {path: apps/backend/dev/values.yaml}
+      STAGING: {path: apps/backend/staging/values.yaml}
+      PROD: {path: apps/backend/prod/values.yaml}
+
+  - name: Frontend
+    repo: example-org/gitops
+    ref: main
+    envs:
+      DEV: {path: apps/frontend/dev/kustomization.yaml, key: "images[0].newTag"}
+      STAGING: {path: apps/frontend/staging/kustomization.yaml, key: "images[0].newTag"}
+      PROD: {path: apps/frontend/prod/application.yaml, regex: 'targetRevision:\s*"?([^"\s]+)'}
