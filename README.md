@@ -13,6 +13,7 @@ Jede Hermes-Instanz hat ihre eigene `cockpit.yaml`; der Kern ist überall gleich
 
 ```
 cockpit/                          → wird zu $HERMES_HOME/plugins/cockpit
+  plugin.yaml, __init__.py        Hermes-Plugin: Hooks für automatische Rückfragen (ab 1.1.0)
   dashboard/manifest.json         Tab "Cockpit" im Web-Dashboard (/cockpit)
   dashboard/plugin_api.py         Backend, gemountet unter /api/plugins/cockpit/
   dashboard/dist/index.js|.css    Web-Dashboard-UI (generiert, kein Build-Step nötig)
@@ -42,6 +43,12 @@ Die UI ist einmal geschrieben (`ui/core.js`, React über `createElement`, ohne J
 | Desktop-App lädt Plugins vom **eigenen** Rechner: `<HERMES_HOME>/desktop-plugins/<id>/plugin.js` (auch bei Remote-Gateway) | `apps/desktop/electron/fs-ipc.ts` 122–156 |
 | `ctx.rest()` → `/api/plugins/<id>`, profilbezogen | `apps/desktop/src/api/plugins.ts` 67–88 |
 | `host.request()` = Gateway-JSON-RPC | `apps/desktop/src/sdk/index.ts` 1457–1469 |
+| Gültige Hooks (Kanban, Human-Input) | `hermes_cli/plugins.py` 155, 175, 190 |
+| `kanban_task_blocked(task_id, board, assignee, run_id, profile_name, reason)` nach dem Commit; Block-Art steht in `tasks.block_kind` | `hermes_cli/kanban_db.py` `block_task` 3087–3174 (Hook 3173), `_fire_task_hook` 167 |
+| `kanban_task_claimed` / `kanban_task_completed` | `hermes_cli/kanban_db.py` 2164 / 2705 |
+| `on_kanban_task_updated(..., changed_fields)` nur für Feld-Edits/Neuzuweisung, **nicht** für Block/Unblock/Claim/Done/Archiv | `hermes_cli/kanban_db.py` `notify_task_updated` 213–230 |
+| Unblock und Archivieren feuern **keinen** Hook | `hermes_cli/kanban_db.py` `unblock_task` 3519, `archive_task` 3751 |
+| `on_human_input_request` / `_resolved(kind, request_id, session_id, session_key, platform, prompt[, outcome])`, `prompt` force-redacted, keine Choices, nie die Antwort | `approval/human_input_hooks.py` 61–72, clarify: `tools/clarify_tool.py` 144 |
 
 ## Installation auf einer Instanz
 
@@ -203,6 +210,50 @@ als Karte, sonst mit `HERMES_SESSION_ID`/`HERMES_SESSION_PROFILE` als Chat. Übe
 `--source chat|kanban|none --session-id --profile --task-id --board`. Komplett als JSON:
 `cockpit ask --from-json frage.json`. Text für Agenten: `docs/agent-instructions.md`.
 
+## Automatische Rückfragen (Hooks)
+
+Ab 1.1.0 registriert das Plugin Hermes-Hooks. Sie sind ein **Sicherheitsnetz**, falls ein Agent vergisst,
+`cockpit ask` aufzurufen; gute Fragen mit Optionen und Empfehlung bleiben Aufgabe des Agenten.
+
+```yaml
+hooks:                     # in der cockpit.yaml des Ziel-Cockpits, je Aufruf neu gelesen
+  kanban_blocked: true     # Auto-Frage, wenn eine Karte mit kind=needs_input blockiert
+  clarify_mirror: false    # clarify-Rückfragen im Chat zusätzlich im Cockpit zeigen
+  auto_close: true         # Auto-Fragen schließen, wenn die Karte nicht mehr blockiert ist
+```
+
+**Blockierte Karte → Auto-Frage.** Blockiert eine Karte mit `needs_input` (nicht `capability`,
+`transient`, `dependency`), legt der Hook im Cockpit des **Assignee-Profils** eine Frage an: Titel =
+erste Zeile des Block-Grunds (max. 140 Zeichen), Hintergrund = Karte + Block-Grund (gekürzt auf
+`context.max_chars`) + „Automatisch aus Kartenblock erzeugt“, Quelle = Karte, keine Optionen (Freitext),
+Markierung `automatisch`. Hat das Profil keine `cockpit.yaml`, passiert nichts. Die Antwort läuft über den
+normalen Weg (Kommentar + Unblock).
+
+**Dedupe.** Pro Karte gibt es höchstens eine offene Frage: Existiert schon eine (vom Agenten oder vom Hook),
+legt der Hook keine an. Stellt der Agent danach selbst `cockpit ask` für dieselbe Karte, **übernimmt** er die
+Auto-Frage (gleiche ID, Titel/Kontext/Optionen ersetzt). Eine Frage ohne Board zählt für jedes Board.
+
+**Aufräumen.** Wird die Karte geclaimt oder erledigt (bzw. per Feld-Edit auf einen anderen Status gesetzt),
+wird die Auto-Frage mit „Karte nicht mehr blockiert“ zurückgezogen. Hermes feuert bei **Unblock und Archiv
+keinen Hook**; diese Fälle gleicht das Cockpit beim nächsten Laden der Inbox ab. Fragen, die der Agent selbst
+gestellt hat, bleiben offen und werden nur mit „Karte nicht mehr blockiert“ markiert.
+
+**clarify spiegeln (Standard aus).** Mit `clarify_mirror: true` erscheint eine clarify-Rückfrage
+zusätzlich im Cockpit des Session-Profils (Quelle Chat). sudo, Passwort, Approval und MCP-Elicitation werden
+nie gespiegelt. Gespeichert wird nur der von Hermes bereits redigierte Fragetext und die Session-ID. Wird im
+Chat geantwortet, steht die Frage auf „im Chat beantwortet“; läuft sie ab oder wird abgebrochen, wird sie
+zurückgezogen. **Grenzen:** Der Hook-Payload enthält keine Auswahl-Optionen (deshalb Freitext), und eine
+Antwort im Cockpit löst den wartenden clarify **nicht** auf, sie geht als normale Nachricht in die Session.
+Hermes hat dafür `clarify.respond` (Gateway-RPC mit `session_id`, `execution_generation`, `prompt_id`, Recht
+`session:respond`, `gateway/session_authority.py` 1448); die dazu nötige `prompt_id` liefert nur der
+Hook `on_session_prompt` (`gateway/session_prompt_hooks.py`), und das Plugin-Backend hat keine
+Session-Verbindung. Das ist ein möglicher Ausbau über das Desktop-Plugin, nicht Teil von 1.1.0.
+
+**Wo die Hooks laufen.** Ein Hook feuert in dem Prozess, der die Änderung schreibt (Worker des Assignees,
+Gateway, CLI). Das Plugin muss deshalb in jedem Profil aktiviert sein (`plugins.enabled: [cockpit]`), dessen
+Prozesse Karten blockieren oder clarify stellen. Jeder Handler fängt alle Fehler ab, loggt nur Hook-Name und
+Fehlertyp, liest Boards nur mit `mode=ro` und schreibt nur die Inbox-Datei, ohne Netz.
+
 ## Antworten und Zustellung
 
 `POST /answer` speichert Antwort und Zeit **immer** zuerst in der Inbox, dann wird zugestellt:
@@ -258,10 +309,22 @@ PYTEST_LIB=/pfad/pytest-lib COCKPIT_JS_DEPS=/pfad/jsdeps scripts/test.sh
 ```
 
 `tests/test_integration_hermes.py` legt ein Wegwerf-Board mit dem echten Hermes-Code an und prüft
-beide Kanban-Wege; in delegierten Agent-Kontexten ist das durch den Kanban-Fence gesperrt und wird
+beide Kanban-Wege und die Auto-Frage aus einem echten `block_task(kind="needs_input")`; in delegierten Agent-Kontexten ist das durch den Kanban-Fence gesperrt und wird
 übersprungen.
 
 ## Entwicklung
 
 UI-Änderungen in `ui/` machen, dann `scripts/build_ui.py` ausführen (ein Test prüft, dass die
 generierten Dateien aktuell sind).
+
+## Changelog
+
+**1.1.0**
+- Plugin-Hooks: Auto-Frage im Assignee-Cockpit, wenn eine Karte mit `needs_input` blockiert; Dedupe pro Karte,
+  `cockpit ask` übernimmt die Auto-Frage; Auto-Fragen schließen sich, wenn die Karte weiterläuft.
+- Optionale Spiegelung von clarify-Rückfragen (`hooks.clarify_mirror`, Standard aus).
+- Neue Config `hooks:` (`kanban_blocked`, `clarify_mirror`, `auto_close`) mit Validierung.
+- Inbox: Markierung „automatisch“ und Hinweis „Karte nicht mehr blockiert“.
+- Agent-Auswahl: Profile mit `cockpit-home`-Verweis auf das Cockpit eines anderen Profils erscheinen nicht doppelt.
+
+**1.0.0** – erste öffentliche Version.

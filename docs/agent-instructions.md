@@ -35,6 +35,10 @@ $COCKPIT ask --topic <thema-id> --title "<eine Zeile, als Frage>" \
   Auf einer Karte danach `kanban_block(kind="needs_input")` – die Antwort kommt als Kommentar,
   die Karte wird automatisch wieder freigegeben.
 - Genau eine Empfehlung mit `*` markieren, Empfehlung zuerst.
+- Sicherheitsnetz: Blockierst du eine Karte mit `needs_input`, ohne vorher zu fragen, legt das Cockpit
+  automatisch eine Frage aus dem Block-Grund an (ohne Optionen, ohne Empfehlung). Das ist nur ein Notbehelf:
+  stell die Frage selbst mit `cockpit ask` **vor** `kanban_block`. Fragst du nach dem Block noch, ersetzt deine
+  Frage die automatische (gleiche ID), es entsteht keine zweite.
 
 **Kontext gut schreiben** (`ctx.md`, Markdown, 5–15 Zeilen). Der Operator liest die Frage oft Stunden
 später, ohne den Chat davor:

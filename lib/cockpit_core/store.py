@@ -98,6 +98,19 @@ def normalize_source(source: Optional[dict]) -> dict:
     return out
 
 
+def same_card(source: dict, task_id: str, board: str) -> bool:
+    """Kanban source of the card (task_id, board). An empty board on either side matches any board:
+    agents asking without ``HERMES_KANBAN_BOARD`` still count as the same card."""
+    if (source or {}).get("type") != "kanban" or source.get("task_id") != task_id:
+        return False
+    mine, theirs = _board(source.get("board")), _board(board)
+    return not mine or not theirs or mine == theirs
+
+
+def _board(value: Any) -> str:
+    return str(value or "").strip().lower()
+
+
 class Store:
     def __init__(self, home: Path):
         self.home = Path(home)
@@ -135,7 +148,14 @@ class Store:
     # -- questions -------------------------------------------------------------------------
 
     def ask(self, *, title: str, topic: str = "", context_md: str = "", options: Any = None,
-            source: Optional[dict] = None, links: Any = None, prefix: str = "F") -> dict:
+            source: Optional[dict] = None, links: Any = None, prefix: str = "F", auto: bool = False,
+            mirror: Optional[dict] = None) -> Optional[dict]:
+        """Add a question.
+
+        ``auto=True`` (hook-generated) returns ``None`` instead of adding a duplicate when an open
+        question for the same card or the same mirrored prompt exists. A question the agent asks for a
+        card takes over an open auto question of that card: same id, new content.
+        """
         if not str(title or "").strip():
             raise StoreError("title is required")
         question = {
@@ -148,9 +168,31 @@ class Store:
             "status": "open",
             "asked_at": now(),
             "answer": None,
+            "auto": bool(auto),
         }
+        if mirror:
+            question["mirror"] = {"kind": str(mirror.get("kind") or ""), "request_id": str(mirror.get("request_id") or "")}
+        src = question["source"]
         with file_lock(self.lock_path):
             inbox = self._inbox()
+            open_items = [q for q in inbox["questions"] if q.get("status") == "open"]
+            if auto:
+                if src["type"] == "kanban" and any(same_card(q.get("source") or {}, src["task_id"], src["board"])
+                                                   for q in open_items):
+                    return None
+                if mirror and any((q.get("mirror") or {}).get("request_id") == question["mirror"]["request_id"]
+                                  for q in open_items):
+                    return None
+            elif src["type"] == "kanban":
+                taken = next((q for q in open_items if q.get("auto")
+                              and same_card(q.get("source") or {}, src["task_id"], src["board"])), None)
+                if taken is not None:
+                    keep = {"id": taken["id"], "asked_at": taken.get("asked_at"), "replaced_auto_at": now()}
+                    taken.clear()
+                    taken.update({**question, **keep})
+                    write_json(self.inbox_path, inbox)
+                    self._event("asked", id=taken["id"], topic=taken["topic"], agent=src["agent"], replaced_auto=True)
+                    return taken
             question["id"] = f"{prefix}-{inbox['next_id']}"
             inbox["next_id"] += 1
             inbox["questions"].append(question)
@@ -236,6 +278,42 @@ class Store:
         with file_lock(self.lock_path):
             self._event("withdrawn", id=qid)
         return question
+
+    def withdraw_auto_for_card(self, task_id: str, board: str, reason: str) -> list[str]:
+        """Withdraw open AUTO questions of a card; questions the agent asked stay open."""
+        closed: list[str] = []
+        with file_lock(self.lock_path):
+            inbox = self._inbox()
+            for q in inbox["questions"]:
+                if q.get("status") == "open" and q.get("auto") and same_card(q.get("source") or {}, task_id, board):
+                    q["status"] = "withdrawn"
+                    q["withdrawn"] = {"at": now(), "reason": clip(reason, 500), "by": "hook"}
+                    closed.append(q["id"])
+            if closed:
+                write_json(self.inbox_path, inbox)
+                for qid in closed:
+                    self._event("withdrawn", id=qid, auto=True)
+        return closed
+
+    def settle_mirror(self, request_id: str, *, answered: bool, note: str) -> Optional[str]:
+        """Close the open question mirroring a chat prompt: answered in the chat, or withdrawn."""
+        with file_lock(self.lock_path):
+            inbox = self._inbox()
+            q = next((q for q in inbox["questions"] if q.get("status") == "open"
+                      and (q.get("mirror") or {}).get("request_id") == request_id), None)
+            if q is None:
+                return None
+            stamp = now()
+            if answered:
+                q["status"] = "answered"
+                q["answer"] = {"option": None, "option_label": None, "text": note, "by": "chat", "answered_at": stamp,
+                               "delivery": {"status": "external", "channel": "chat", "detail": note, "at": stamp}}
+            else:
+                q["status"] = "withdrawn"
+                q["withdrawn"] = {"at": stamp, "reason": clip(note, 500), "by": "hook"}
+            write_json(self.inbox_path, inbox)
+            self._event("answered" if answered else "withdrawn", id=q["id"], mirror=True)
+            return q["id"]
 
     # -- topics ----------------------------------------------------------------------------
 

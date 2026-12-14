@@ -24,6 +24,8 @@ CORE_TITLES = {
 }
 DEFAULT_COLUMNS = {"inbox": "left", "topics": "left"}
 
+HOOK_DEFAULTS = {"kanban_blocked": True, "clarify_mirror": False, "auto_close": True}
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "instance": "Hermes",
     "modules": [{"core": "inbox"}, {"core": "topics"}, {"core": "todo"}],
@@ -61,6 +63,24 @@ def _source(raw: Any) -> dict:
 def _section(raw: dict, key: str) -> dict:
     value = raw.get(key)
     return value if isinstance(value, dict) else {}
+
+
+def _hooks(raw: Any, errors: list) -> dict:
+    """``hooks:`` switches; a wrong value keeps the default and becomes an error entry."""
+    hooks = dict(HOOK_DEFAULTS)
+    if raw is None:
+        return hooks
+    if not isinstance(raw, dict):
+        errors.append("hooks must be a mapping of switches (kanban_blocked, clarify_mirror, auto_close)")
+        return hooks
+    for key, value in raw.items():
+        if key not in HOOK_DEFAULTS:
+            errors.append(f"hooks.{key}: unknown switch (known: {', '.join(HOOK_DEFAULTS)})")
+        elif not isinstance(value, bool):
+            errors.append(f"hooks.{key} must be true or false; using {str(HOOK_DEFAULTS[key]).lower()}")
+        else:
+            hooks[key] = value
+    return hooks
 
 
 def normalize(raw: Any) -> dict:
@@ -121,6 +141,7 @@ def normalize(raw: Any) -> dict:
             "home": str(kanban.get("home") or ""),
             "default_board": str(kanban.get("default_board") or ""),
         },
+        "hooks": _hooks(raw.get("hooks"), errors),
         "modules": [],
         "errors": errors,
     }

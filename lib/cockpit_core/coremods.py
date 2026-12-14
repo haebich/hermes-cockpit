@@ -40,6 +40,47 @@ def topic_titles(store: Store) -> dict:
     return {t["id"]: t["title"] for t in store.list_topics()}
 
 
+NOT_BLOCKED = "Karte nicht mehr blockiert"
+
+
+def _card_statuses(questions: list[dict], cfg: dict) -> dict:
+    """{(board, task_id): status} for open kanban questions, read-only; unknown cards are left out."""
+    wanted: dict[str, set] = {}
+    for q in questions:
+        src = q.get("source") or {}
+        if src.get("type") == "kanban" and src.get("task_id"):
+            board = (src.get("board") or cfg["kanban"].get("default_board") or "default").strip().lower()
+            wanted.setdefault(board, set()).add(src["task_id"])
+    found: dict = {}
+    for board, ids in wanted.items():
+        try:
+            with closing(connect_ro(board_db_path(kanban_home(cfg), board))) as conn:
+                marks = ",".join("?" * len(ids))
+                for row in conn.execute(f"SELECT id, status FROM tasks WHERE id IN ({marks})", tuple(ids)):
+                    found[(board, row["id"])] = row["status"]
+        except Exception:  # noqa: BLE001 - no board, no hint; the inbox itself must render
+            continue
+    return found
+
+
+def _reconcile_cards(store: Store, cfg: dict, open_items: list[dict]) -> tuple[list[dict], set]:
+    """Hermes fires no hook on unblock/archive: close stale AUTO questions here, flag the others."""
+    statuses = _card_statuses(open_items, cfg)
+    keep, unblocked = [], set()
+    for q in open_items:
+        src = q.get("source") or {}
+        board = (src.get("board") or cfg["kanban"].get("default_board") or "default").strip().lower()
+        status = statuses.get((board, src.get("task_id")))
+        if status is None or status == "blocked":
+            keep.append(q)
+        elif q.get("auto") and cfg.get("hooks", {}).get("auto_close", True):
+            store.withdraw_auto_for_card(src["task_id"], src.get("board") or "", NOT_BLOCKED)
+        else:
+            keep.append(q)
+            unblocked.add(q["id"])
+    return keep, unblocked
+
+
 def inbox(store: Store, cfg: dict, module: dict) -> dict:
     current = now()
     titles = topic_titles(store)
@@ -54,12 +95,14 @@ def inbox(store: Store, cfg: dict, module: dict) -> dict:
             "options": q.get("options", []), "links": q.get("links", []), "source": q.get("source", {}),
             "status": q.get("status"), "asked_at": q.get("asked_at"),
             "late": q.get("status") == "open" and current - float(q.get("asked_at") or current) > late_after,
-            "answer": q.get("answer"),
+            "answer": q.get("answer"), "auto": bool(q.get("auto")),
+            "card_unblocked": q["id"] in unblocked,
         }
 
     questions = store.list_questions()
     open_items = sorted((q for q in questions if q.get("status") == "open"),
                         key=lambda q: float(q.get("asked_at") or 0), reverse=True)
+    open_items, unblocked = _reconcile_cards(store, cfg, open_items)
     answered = [q for q in questions if q.get("status") == "answered" and q.get("answer")
                 and current - float(q["answer"].get("answered_at") or 0) <= show_answered]
     answered.sort(key=lambda q: float(q["answer"].get("answered_at") or 0), reverse=True)

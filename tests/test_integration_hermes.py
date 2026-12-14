@@ -65,6 +65,26 @@ def test_api_transport_comments_and_unblocks(env, live_board):
     assert status != "blocked" and comments[-1].endswith("go")
 
 
+def test_real_needs_input_block_creates_one_auto_question(env, live_board):
+    """block_task(kind=needs_input) from the real Hermes code, then the hook as Hermes would call it."""
+    from cockpit_core import hooks
+    from conftest import write_config
+
+    path, task_id = live_board
+    qa_cockpit = env["root"] / "profiles" / "qa" / "cockpit"
+    write_config(qa_cockpit, "instance: Test\n")
+    for _ in range(2):
+        hooks.on_blocked(task_id=task_id, board="itest", assignee="qa", run_id=None, profile_name="qa",
+                         reason="needs a decision")
+    items = Store(qa_cockpit).list_questions("open")
+    assert len(items) == 1 and items[0]["auto"] is True and items[0]["title"] == "needs a decision"
+    with closing(kanban_db_connect.connect(db_path=path)) as conn:
+        assert kanban_db.unblock_task(conn, task_id)
+    hooks.on_updated(task_id=task_id, board="itest", assignee="qa", run_id=None, profile_name="qa",
+                     changed_fields=["status"])
+    assert Store(qa_cockpit).list_questions("open") == []
+
+
 @pytest.mark.skipif(not shutil.which("hermes"), reason="hermes CLI not on PATH")
 def test_cli_transport_comments_and_unblocks(env, live_board):
     path, task_id = live_board

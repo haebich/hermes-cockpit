@@ -3,7 +3,7 @@
   "label": "Cockpit",
   "description": "Questions from all agents with context, topics, todos and instance modules (releases, deployments) in one view",
   "icon": "Activity",
-  "version": "0.1.0",
+  "version": "1.1.0",
   "tab": {
     "path": "/cockpit",
     "position": "after:skills"

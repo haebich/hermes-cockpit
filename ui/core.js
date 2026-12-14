@@ -51,6 +51,7 @@ function createCockpit(env) {
       sendNow: "Sofort senden", sendNowHint: "Nur diese Antwort jetzt senden", drafted: "vorgemerkt", sendAll: "Alle senden",
       discard: "Verwerfen", draftedOne: "Antwort vorgemerkt", draftedMany: "Antworten vorgemerkt", picked: "Gewählt",
       draftHint: "Auswahl und Text werden vorgemerkt und mit „Alle senden“ gemeinsam verschickt.", answersN: "Antworten",
+      autoAsked: "automatisch", autoHint: "Automatisch aus Kartenblock erzeugt", cardUnblocked: "Karte nicht mehr blockiert",
       sources: "Quellen", ignore: "Ignorieren", ignoreHint: "Wird nicht gemacht – aus der Liste nehmen", ignoredN: "ignoriert", restore: "Wiederherstellen",
       delivery: {
         delivered: "zugestellt", client_pending: "Zustellung ausstehend", copied: "in Zwischenablage – bitte im Chat einfügen",
@@ -75,6 +76,7 @@ function createCockpit(env) {
       sendNow: "Send now", sendNowHint: "Send only this answer now", drafted: "drafted", sendAll: "Send all",
       discard: "Discard", draftedOne: "answer drafted", draftedMany: "answers drafted", picked: "Chosen",
       draftHint: "Choice and text are kept as a draft and sent together with “Send all”.", answersN: "answers",
+      autoAsked: "auto", autoHint: "Created automatically from a card block", cardUnblocked: "Card no longer blocked",
       sources: "sources", ignore: "Ignore", ignoreHint: "Will not be done – remove from the list", ignoredN: "ignored", restore: "Restore",
       delivery: {
         delivered: "delivered", client_pending: "delivery pending", copied: "copied – paste it into the chat",
@@ -223,8 +225,10 @@ function createCockpit(env) {
         h("div", { className: "ck-id" }, q.id),
         h("div", { className: cls("ck-age", q.late && "ck-late") }, age(q.asked_at, t))),
       h("div", null,
-        h("h3", null, q.title, q.topic ? h("span", { className: "ck-topic" }, q.topic_title || q.topic) : null),
+        h("h3", null, q.title, q.topic ? h("span", { className: "ck-topic" }, q.topic_title || q.topic) : null,
+          q.auto ? h("span", { className: "ck-topic", title: t.autoHint }, t.autoAsked) : null),
         q.summary ? h("div", { className: "ck-ctx" }, q.summary) : null,
+        q.card_unblocked && !done ? h("div", { className: "ck-ctx ck-warn" }, t.cardUnblocked) : null,
         done
           ? h("div", { className: cls("ck-delivery", deliveryTone(q.answer)) },
               t.answered + ": ", q.answer && q.answer.option ? q.answer.option + " – " + text(q.answer.option_label) + " " : "",

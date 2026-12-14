@@ -62,12 +62,31 @@ def _has_cockpit(home: Path) -> bool:
 
 
 def _agents() -> list[str]:
+    """Profiles with a cockpit. A profile whose ``cockpit-home`` points at a cockpit another listed
+    profile owns is not listed again (same resolved directory = one entry, under its owner)."""
     root = hermes_root()
-    names = ["default"] if _has_cockpit(root) else []
+    candidates = [("default", root)] if _has_cockpit(root) else []
     profiles = root / "profiles"
     if profiles.is_dir():
-        names += sorted(p.name for p in profiles.iterdir()
-                        if p.is_dir() and _AGENT_RE.match(p.name) and _has_cockpit(p))
+        candidates += sorted((p.name, p) for p in profiles.iterdir()
+                             if p.is_dir() and _AGENT_RE.match(p.name) and _has_cockpit(p))
+
+    def key(home: Path) -> str:
+        try:
+            return str(cockpit_home(home=home).resolve())
+        except OSError:
+            return str(cockpit_home(home=home))
+
+    owners = {key(home) for _, home in candidates if not (home / "cockpit-home").is_file()}
+    seen: set = set()
+    names = []
+    for name, home in candidates:
+        target = key(home)
+        pointer = (home / "cockpit-home").is_file()
+        if target in seen or (pointer and target in owners):
+            continue
+        seen.add(target)
+        names.append(name)
     return names
 
 
