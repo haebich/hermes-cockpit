@@ -1,0 +1,6 @@
+name: cockpit
+version: 1.0.0
+description: "Cockpit for the human operator of a Hermes instance: agent questions with context and direct answers, topics, todos, Kanban agents and configurable instance modules (web dashboard tab + desktop page)."
+author: haebich
+license: MIT
+requires_env: []

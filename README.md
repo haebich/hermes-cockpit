@@ -45,9 +45,10 @@ Die UI ist einmal geschrieben (`ui/core.js`, React über `createElement`, ohne J
 
 ## Installation auf einer Instanz
 
-1. Ordner ablegen (Ordnername = `cockpit`):
+1. Als nachverfolgtes Git-Plugin installieren (Updates dann mit `hermes plugins update cockpit` oder
+   automatisch über `plugins.auto_apply`):
    ```bash
-   git clone <repo> "$HERMES_HOME/plugins/cockpit"      # oder cp -r
+   hermes plugins install haebich/hermes-cockpit --enable
    ```
 2. Backend aktivieren – in `$HERMES_HOME/config.yaml` unter `plugins.enabled` den Eintrag `cockpit`
    ergänzen:
